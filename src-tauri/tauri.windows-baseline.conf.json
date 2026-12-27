@@ -1,0 +1,14 @@
+{
+	"productName": "FLC-IC Baseline",
+	"identifier": "com.kirkozyrev.flc-ic.baseline",
+	"bundle": {
+		"active": false,
+		"createUpdaterArtifacts": false
+	},
+	"plugins": {
+		"updater": {
+			"endpoints": [],
+			"pubkey": ""
+		}
+	}
+}

@@ -1,0 +1,103 @@
+name: Windows Baseline Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-baseline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      BUN_VERSION: 1.4.0
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Environment and native build prerequisites
+        run: |
+          Write-Output "Image: $env:ImageOS $env:ImageVersion; architecture: $env:RUNNER_ARCH"
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'Expected x64 runner' }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC C++ build tools are missing' }
+          Write-Output "Visual Studio: $vs"
+          Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt"
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Lib" -Directory | Select-Object Name
+          git --version
+
+      - name: Install pinned Rust MSVC
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version --verbose
+          cargo --version
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.bun/install/cache
+          key: baseline-bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock') }}
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: baseline-cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+      - name: TypeScript and Svelte check
+        run: bun run check
+      - name: Frontend build
+        run: bun run build
+      - name: Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - name: Cargo check
+        run: cargo check --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+      - name: Cargo test
+        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+      - name: Build isolated Windows executable
+        run: bun run tauri build --ci --no-bundle --config src-tauri/tauri.windows-baseline.conf.json --target x86_64-pc-windows-msvc -- --locked
+
+      - name: Verify and stage artifact
+        id: artifact
+        run: |
+          git diff --exit-code -- bun.lock src-tauri/Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed' }
+          $exe = 'src-tauri/target/x86_64-pc-windows-msvc/release/flc.exe'
+          if (!(Test-Path -LiteralPath $exe) -or (Get-Item -LiteralPath $exe).Length -eq 0) { throw 'Executable missing or empty' }
+          $sha = (git rev-parse --short=12 HEAD).Trim()
+          $name = "FLC-IC-Windows-x86_64-$sha"
+          New-Item -ItemType Directory -Path dist/baseline -Force | Out-Null
+          Copy-Item -LiteralPath $exe -Destination "dist/baseline/$name.exe"
+          $hash = (Get-FileHash "dist/baseline/$name.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.exe" | Set-Content dist/baseline/SHA256SUMS.txt -Encoding utf8
+          Copy-Item LICENSE.md -Destination dist/baseline
+          Copy-Item dev-docs/DEVELOPMENT.md -Destination dist/baseline
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: dist/baseline/
+          if-no-files-found: error
+          retention-days: 7

@@ -361,3 +361,168 @@ cd /workspace
 Изменены только `AGENTS.md` и новые `docker/dev/Dockerfile`, `compose.yaml`,
 `.dockerignore`, `.devcontainer/devcontainer.json`, `dev-docs/DEVELOPMENT.md`.
 Следующий шаг — решение владельца о P0.2; его реализация и запуск CI в P0.1 не выполнялись.
+
+## Windows Baseline Build — P0.2
+
+### Аудит и принятые решения
+
+Подготовлен отдельный `.github/workflows/windows-baseline.yml`. Исходный HEAD:
+`e0a2f1d`; рабочая ветка `poc/local-asset-cache`. Код приложения, manifests,
+исходные lock-файлы, PRD, TECH_DESIGN и прежние workflows не меняются.
+
+Windows использует Wry 0.57.4 / tauri-runtime-wry 3.0.0-alpha.6,
+WebView2 COM 0.39.1; CEF относится только к Linux/macOS. `build.rs` пропускает
+размещение CEF на Windows. Повторно используются Bun frozen install, Tauri CLI
+и Cargo manifest, но не release action, секреты и публикация upstream.
+В исходном bundle включены MSI и updater artifacts; updater подписывается
+отдельным ключом Tauri, это не Authenticode. Baseline не подписывается и не
+создаёт установщик: WiX/NSIS и signing secrets не требуются.
+
+Runner `windows-2025` — нативный x64 Windows Server с Visual Studio C++ и Windows
+SDK. Их наличие проверяется, версии выводятся в журнал. Это не тест Windows 11.
+Bun закреплён на 1.4.0 согласно packageManager, Rust/Cargo — 1.100.1 MSVC,
+как в проверенном Docker toolchain. CLI 3.0.0-alpha.6 берётся из bun.lock.
+Actions закреплены полными SHA тегов v6 checkout, v5 cache, v7 upload-artifact,
+v2 setup-bun, проверенными через git ls-remote. Образ runner, SDK и MSVC обновляются
+GitHub: побитовая воспроизводимость не обещается.
+[Состав runner](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md).
+
+Workflow: checkout без сохранения credentials → диагностика и Rust/Bun → caches →
+frozen install → Svelte/TypeScript check → frontend build → rustfmt → locked
+Cargo check/test → Tauri build → проверка lock-файлов и EXE → SHA256 → artifact.
+Разрешение только contents: read, запуск только workflow_dispatch, без
+continue-on-error. Полный lint не включён в gates этой задачи из-за принятых
+baseline issues P0.1; обязательные check/build/fmt/check/test остаются блокирующими.
+
+Кеши содержат только Bun downloads и Cargo registry/git, не targets/node_modules
+и не credentials. Ключи включают ОС, архитектуру, версию Bun либо Rust toolchain
+и hash соответствующего lock-файла. Linux volumes не используются.
+
+Команда нативной сборки (только Windows CI):
+
+```powershell
+bun run tauri build --ci --no-bundle --config src-tauri/tauri.windows-baseline.conf.json --target x86_64-pc-windows-msvc -- --locked
+```
+
+Флаги подтверждены `bun run tauri build --help` установленного alpha CLI.
+Tauri повторяет frontend build через исходный beforeBuildCommand. Это намеренно
+сохраняет существующий build contract. Ожидается файл
+`src-tauri/target/x86_64-pc-windows-msvc/release/flc.exe`.
+
+### Изоляция тестовой сборки
+
+Overlay `src-tauri/tauri.windows-baseline.conf.json` применяется только явным
+`--config`, постоянная конфигурация не изменена. Он задаёт productName
+`FLC-IC Baseline`, identifier `com.kirkozyrev.flc-ic.baseline`, отключает bundle
+и updater artifacts, заменяет endpoints пустым массивом и удаляет upstream
+public key из эффективной конфигурации. Это выполняет требование AGENTS.md
+об отключении updater перед передачей форка без изменения production updater.
+
+В исходниках закреплённого tauri-plugin-updater 3.0.0-alpha.3 пустой список
+принимается Config, а UpdaterBuilder::build возвращает EmptyEndpoints до сети.
+Плагин и onMount check остаются: возможна ошибка promise в консоли; это не
+доказательство обращения к upstream. Отсутствие сети необходимо подтвердить
+на Windows. Одного createUpdaterArtifacts=false для отключения updater недостаточно.
+
+Первый запуск — только в отдельной disposable Windows 11 VM либо новом тестовом
+профиле Windows без исходных данных FLC. Не импортировать рабочие settings,
+списки серверов и cookies. EXE не переносит профиль рядом с собой; собственный
+identifier отделяет каталоги Tauri, но фактическую изоляцию WebView2 и store
+необходимо проверить вручную. Standalone EXE требует установленного WebView2
+Runtime, не содержит браузер и не является полностью автономным дистрибутивом.
+Зафиксировать версию WebView2. Запускать без администратора, с тестовой учётной
+записью Foundry и валидным HTTPS-сертификатом.
+
+Существующий lib.rs уже включает allow-insecure-localhost и
+allow-running-insecure-content. P0.2 не добавляет и не исправляет эти flags,
+поскольку функциональные изменения запрещены. Не считать baseline подтверждением
+строгой TLS-политики; исправление требует отдельной задачи. Оригинальные название
+окна FLC, иконки и ссылки интерфейса сохраняются; MIT LICENSE.md включён в artifact.
+
+### Запуск GitHub Actions и получение результата
+
+`git ls-remote --symref origin HEAD` подтвердил default branch `main`.
+GitHub требует workflow в default branch для workflow_dispatch; `--ref` не
+отменяет это условие. Сейчас файл создан только локально. Commit, push, merge,
+смена default branch и запуск CI в этой задаче не выполнялись.
+[Правило GitHub](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+
+После отдельного решения владельца о размещении workflow в default branch:
+Actions → Windows Baseline Build → Run workflow → выбрать poc/local-asset-cache.
+Ветка должна содержать все три файла P0.2. Альтернатива CLI:
+
+```powershell
+gh workflow run windows-baseline.yml --repo KirKozyrev/flc-ic --ref poc/local-asset-cache
+```
+
+Чтобы сохранить main чистой upstream-веткой, отдельно предлагается однократный
+bootstrap через временный push trigger с фильтром конкретного тестового тега
+и guard на PoC commit, после отдельного разрешения владельца. Он не добавлен
+автоматически. Ни существующий publish workflow, ни изменение default branch
+не используются как обход.
+
+В успешном run открыть Artifacts, скачать `FLC-IC-Windows-x86_64-<12-char SHA>`
+и распаковать. Хранение — 7 дней. Внутри EXE, SHA256SUMS.txt, LICENSE.md и этот
+документ. Проверить SHA перед запуском:
+
+```powershell
+$entry = (Get-Content ./SHA256SUMS.txt).Trim() -split '  ', 2
+$actual = (Get-FileHash -LiteralPath $entry[1] -Algorithm SHA256).Hash
+if ($actual -ine $entry[0]) { throw 'SHA256 mismatch' }
+```
+
+Checksum проверяет целостность скачивания, не заменяет подпись издателя.
+Если отсутствует Run workflow — проверить default branch. Если нет EXE —
+смотреть первый упавший gate, artifact не загружается при ошибке сборки.
+При locked/frozen ошибках не регенерировать lock. При отсутствии SDK/MSVC
+проверить журнал runner; при ошибке DLL/WebView2 проверить runtime в тестовой VM.
+Unsigned EXE может вызвать SmartScreen: не отключать защиту системы массово.
+
+### Ручной протокол (всё NOT RUN)
+
+Записать commit/run URL, Windows build, WebView2 version и результат каждого пункта:
+
+- [ ] Запуск EXE без администратора, главное окно отображается.
+- [ ] Создаются только тестовые каталоги данных, исходные данные FLC не меняются.
+- [ ] Нет запросов к upstream updater и предложения установить оригинальный FLC.
+- [ ] Добавление тестового сервера Foundry VTT v14, открытие игрового окна.
+- [ ] Вход тестовым пользователем, загрузка сцены, карт, тайлов и токенов.
+- [ ] WebSocket работает: чат и изменения токенов видны второму тестовому клиенту.
+- [ ] Смена сцен, повторное подключение, два окна и инкогнито.
+- [ ] Закрытие приложения и повторный запуск сохраняют тестовые настройки.
+- [ ] Каталоги и настройки исходного FLC после теста не изменились.
+
+Не сохранять credentials, cookies или несокращённый HAR в отчёт.
+
+### Локальные проверки и приёмка
+
+27 декабря 2026: в Compose dev повторно выполнены frozen install (без изменений),
+`bun run check` (0 ошибок/предупреждений), `bun run build`, Cargo fmt/check/test
+с командами раздела ежедневной работы — PASS. Cargo tests: 0 тестов, только harness.
+`bun run lint` — FAIL с прежними CRLF/документными замечаниями; новый overlay
+отформатирован отдельно. Нативный MSVC build, GitHub Actions, WebView2 и Foundry
+не запускались. CLI help и исходники updater проверены внутри контейнера.
+
+| Критерий P0.2                | Статус                                                |
+| ---------------------------- | ----------------------------------------------------- |
+| Аудит Windows infrastructure | Выполнен                                              |
+| Отдельный Windows workflow   | Подготовлен локально                                  |
+| Нативный Windows x64/MSVC    | Настроен, CI NOT RUN                                  |
+| Нет release secrets          | Выполнен                                              |
+| Нет публикации Releases      | Выполнен                                              |
+| Кеширование зависимостей     | Подготовлено, CI NOT RUN                              |
+| Загрузка artifacts и SHA256  | Подготовлена, CI NOT RUN                              |
+| Безопасная изоляция          | Overlay и отдельная VM предусмотрены; runtime NOT RUN |
+| Документация                 | Обновлена                                             |
+| Функциональный код           | Не изменён                                            |
+| Lock-файлы                   | Не изменены                                           |
+| Прежние release workflows    | Не изменены                                           |
+| Инструкция ручных тестов     | Подготовлена                                          |
+| Успешный GitHub Actions run  | NOT RUN                                               |
+| Получение Windows artifact   | NOT RUN                                               |
+| Запуск Windows 11            | NOT RUN                                               |
+| Подключение к Foundry        | NOT RUN                                               |
+| Ручные тесты                 | NOT RUN                                               |
+
+P0.2 окончательно не принят. Следующий шаг — решение владельца о bootstrap
+workflow и публикации изменений, затем Windows CI и ручной протокол. P0.3 не начат.
