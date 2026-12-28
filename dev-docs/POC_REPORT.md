@@ -182,13 +182,15 @@ Windows 11 x64 23H2 (22631), WebView2 `159.0.4402.78`. Тест использо
 
 В контрольном прогоне `LOCAL_ASSET_SERVED` сообщил `200`, `2137` байт, `read_us=811` и `total_us=1238`. Это одиночное наблюдение на маленьком PNG. Идентификаторы совпали для HIT/SERVED и MISS/FALLBACK. Счётчик исключает HTML, заголовки и служебные запросы стенда. Время подготовки полноценной сцены, нагрузка на память и поведение Foundry по HTTPS остаются открытыми.
 
-Для воспроизведения на Windows с уже настроенным MSVC и WebView2 из корня проекта выполнить:
+Для воспроизведения на Windows с уже настроенным MSVC и WebView2 из корня проекта сначала разместить рядом с тестовым EXE описанный ниже manifest, затем выполнить:
 
 ```powershell
 cargo test --locked --manifest-path src-tauri/Cargo.toml --features poc-interception --lib -- --include-ignored --test-threads=1 --nocapture
 ```
 
 В этом прогоне тестовый бинарник подготовлен внутри Docker командой `cargo test --no-run --lib --locked --target x86_64-pc-windows-gnu --manifest-path src-tauri/Cargo.toml --features poc-interception` в отдельном каталоге с MinGW-w64. На хосте во временный каталог рядом с `poc-tests.exe` скопированы `x64/WebView2Loader.dll` из `webview2-com-sys 0.39.1` и `src/windows-app-manifest.xml` из `tauri-build 3.0.0-alpha.4` под именем `poc-tests.exe.manifest`. Затем выполнено `.\poc-tests.exe --include-ignored --test-threads=1 --nocapture`. Первоначальный запуск без manifest завершился в загрузчике с `0xC0000139`. Штатный manifest подключает Common Controls v6. У тестового бинарника отсутствует ресурс иконки, о чём Tauri выдала предупреждение. Изменений в манифесте приложения для этого опыта не потребовалось.
+
+При запуске Windows CI для P0.3 `cargo test` собрал тестовый EXE, но загрузчик завершил его с тем же `0xC0000139` до вывода результатов тестов. Workflow теперь сначала собирает тесты с `--no-run`, получает точные пути EXE из JSON-сообщений Cargo, размещает рядом с каждым manifest с зависимостью от Common Controls v6 и затем выполняет обычный `cargo test`. Manifest тестовых EXE используется только в проверке CI. Повторный запуск CI после этого исправления ещё не проводился.
 
 ## Приёмка P0.3
 
