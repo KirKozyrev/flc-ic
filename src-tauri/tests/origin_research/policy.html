@@ -1,0 +1,27 @@
+<!doctype html>
+<script>
+	// Network control for the two iframe origins.
+	async function observe(policy, mode) {
+		try {
+			const response = await fetch("__BASE__/policy/" + policy, {
+				mode,
+				credentials: "omit",
+				cache: "no-store"
+			});
+			return response.type === "opaque" ? "opaque" : await response.text();
+		} catch {
+			return "blocked";
+		}
+	}
+	(async () => {
+		const values = [];
+		for (const [policy, mode] of [
+			["plain", "no-cors"],
+			["plain", "cors"],
+			["public", "cors"],
+			["corp", "no-cors"]
+		])
+			values.push(await observe(policy, mode));
+		parent.postMessage(values.join(","), "*");
+	})();
+</script>

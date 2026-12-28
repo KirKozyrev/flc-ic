@@ -151,6 +151,11 @@ fn register(
                 if let (Some(core), Some(args)) = (sender, args) {
                     match decision(&core, &args, &asset) {
                         Ok(Decision::Intercept) => begin(&app, session, &env, args, &asset),
+                        Ok(Decision::Unverified(details)) => event(
+                            "NETWORK_FALLBACK",
+                            NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                            details,
+                        ),
                         Ok(Decision::Skip(reason)) => {
                             fallback(NEXT_ID.fetch_add(1, Ordering::Relaxed), reason)
                         }
@@ -190,6 +195,7 @@ fn header(headers: &ICoreWebView2HttpRequestHeaders, name: &str) -> ComResult<Op
 
 enum Decision {
     Unrelated,
+    Unverified(serde_json::Value),
     Skip(&'static str),
     Intercept,
 }
@@ -255,7 +261,29 @@ fn decision(
             if asset.same_origin_request(site.as_deref(), referer.as_deref(), origin.as_deref()) {
                 Decision::Intercept
             } else {
-                Decision::Skip("unverified_initiator")
+                let referer_class = match referer.as_deref() {
+                    None => "missing",
+                    Some("") => "empty",
+                    Some(s) => match Url::parse(s) {
+                        Err(_) => "invalid",
+                        Ok(url) if url.scheme() == "blob" => "blob",
+                        Ok(url) if url.origin() == asset.target.origin() => "same-origin",
+                        Ok(_) => "cross-origin",
+                    },
+                };
+                let site_class = match site.as_deref() {
+                    None => "missing",
+                    Some("") => "empty",
+                    Some(value @ ("same-origin" | "same-site" | "cross-site" | "none")) => value,
+                    Some(_) => "invalid",
+                };
+                Decision::Unverified(json!({
+                    "reason": "unverified_initiator", "resource_context": context.0,
+                    "requested_source_kind": kind.0, "window_same_origin": true,
+                    "has_referer": referer.is_some(), "referer_class": referer_class,
+                    "has_sec_fetch_site": site.is_some(), "sec_fetch_site_class": site_class,
+                    "has_origin": origin.is_some(), "origin_matches": origin.as_deref().map(|s| asset.same_origin(s))
+                }))
             },
         )
     }
