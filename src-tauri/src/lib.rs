@@ -1,6 +1,9 @@
 use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager};
 
+#[cfg(any(test, all(windows, debug_assertions, feature = "poc-interception")))]
+mod poc;
+
 #[tauri::command]
 fn read_text_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| format!("Failed to read file: {e}"))
@@ -29,30 +32,44 @@ async fn open_webview(
         new_id = format!("foundry{}{}", sanitized_id, random_number);
     }
 
-    WebviewWindowBuilder::new(
-        &app,
-        &new_id,
-        tauri::WebviewUrl::External(url.parse().map_err(|e| format!("Invalid URL: {}", e))?),
-    )
-    .title(format!("Foundry VTT - {}", title))
-    .center()
-    .closable(true)
-    .devtools(true)
-    .disable_drag_drop_handler()
-    .focused(true)
-    .general_autofill_enabled(false)
-    .incognito(incognito)
-    .inner_size(1280.0, 800.0)
-    .maximizable(true)
-    .minimizable(true)
-    .resizable(true)
-    .zoom_hotkeys_enabled(true)
-    .on_new_window(|_url, _features| {
-        // Allow popup windows to open
-        NewWindowResponse::Allow
-    })
-    .build()
-    .map_err(|e| format!("Failed to create webview: {}", e))?;
+    let destination: tauri::Url = url.parse().map_err(|e| format!("Invalid URL: {e}"))?;
+    let initial_url = destination.clone();
+    #[cfg(all(windows, debug_assertions, feature = "poc-interception"))]
+    let asset = poc::configure(&app, &destination, incognito).await;
+    #[cfg(all(windows, debug_assertions, feature = "poc-interception"))]
+    let initial_url = if asset.is_some() {
+        tauri::Url::parse("about:blank").expect("static URL")
+    } else {
+        initial_url
+    };
+
+    let _window =
+        WebviewWindowBuilder::new(&app, &new_id, tauri::WebviewUrl::External(initial_url))
+            .title(format!("Foundry VTT - {}", title))
+            .center()
+            .closable(true)
+            .devtools(true)
+            .disable_drag_drop_handler()
+            .focused(true)
+            .general_autofill_enabled(false)
+            .incognito(incognito)
+            .inner_size(1280.0, 800.0)
+            .maximizable(true)
+            .minimizable(true)
+            .resizable(true)
+            .zoom_hotkeys_enabled(true)
+            .on_new_window(|_url, _features| {
+                // Allow popup windows to open
+                NewWindowResponse::Allow
+            })
+            .build()
+            .map_err(|e| format!("Failed to create webview: {}", e))?;
+
+    #[cfg(all(windows, debug_assertions, feature = "poc-interception"))]
+    if let Some(asset) = asset {
+        poc::register_before_navigation(&_window, asset).await;
+        _window.navigate(destination).map_err(|e| e.to_string())?;
+    }
 
     Ok(())
 }

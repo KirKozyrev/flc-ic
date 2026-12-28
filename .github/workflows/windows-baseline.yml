@@ -2,6 +2,11 @@ name: Windows Baseline Build
 
 on:
   workflow_dispatch:
+    inputs:
+      poc_interception:
+        description: Build the debug P0.3 interception experiment
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -72,11 +77,11 @@ jobs:
       - name: Rust formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - name: Cargo check
-        run: cargo check --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+        run: cargo check --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml ${{ inputs.poc_interception && '--features poc-interception' || '' }}
       - name: Cargo test
-        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml ${{ inputs.poc_interception && '--features poc-interception' || '' }}
       - name: Build isolated Windows executable
-        run: bun run tauri build --ci --no-bundle --config src-tauri/tauri.windows-baseline.conf.json --target x86_64-pc-windows-msvc -- --locked
+        run: bun run tauri build --ci --no-bundle --config src-tauri/tauri.windows-baseline.conf.json --target x86_64-pc-windows-msvc ${{ inputs.poc_interception && '--debug --features poc-interception' || '' }} -- --locked
 
       - name: Verify and stage artifact
         id: artifact
@@ -84,15 +89,23 @@ jobs:
           git diff --exit-code -- bun.lock src-tauri/Cargo.lock
           if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed' }
           $exe = 'src-tauri/target/x86_64-pc-windows-msvc/release/flc.exe'
+          $prefix = 'FLC-IC-Windows-x86_64'
+          if ('${{ inputs.poc_interception }}' -eq 'true') {
+            $exe = 'src-tauri/target/x86_64-pc-windows-msvc/debug/flc.exe'
+            $prefix = 'FLC-IC-P0.3-Windows-x86_64'
+          }
           if (!(Test-Path -LiteralPath $exe) -or (Get-Item -LiteralPath $exe).Length -eq 0) { throw 'Executable missing or empty' }
           $sha = (git rev-parse --short=12 HEAD).Trim()
-          $name = "FLC-IC-Windows-x86_64-$sha"
+          $name = "$prefix-$sha"
           New-Item -ItemType Directory -Path dist/baseline -Force | Out-Null
           Copy-Item -LiteralPath $exe -Destination "dist/baseline/$name.exe"
           $hash = (Get-FileHash "dist/baseline/$name.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name.exe" | Set-Content dist/baseline/SHA256SUMS.txt -Encoding utf8
           Copy-Item LICENSE.md -Destination dist/baseline
           Copy-Item dev-docs/DEVELOPMENT.md -Destination dist/baseline
+          if ('${{ inputs.poc_interception }}' -eq 'true') {
+            Copy-Item dev-docs/POC_REPORT.md -Destination dist/baseline
+          }
           "name=$name" >> $env:GITHUB_OUTPUT
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
