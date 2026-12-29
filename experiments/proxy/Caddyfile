@@ -1,0 +1,25 @@
+{
+	admin off
+	persist_config off
+}
+
+http://localhost:30001 {
+	@other expression `{http.request.uri} != "/maps/server-test.png"`
+	log_skip @other
+	log {
+		output file /tmp/flc-map-count.jsonl
+		format filter {
+			wrap json
+			fields {
+				request delete
+				resp_headers delete
+				user_id delete
+			}
+		}
+	}
+	@worker expression `{http.request.uri.path} == "/modules/flc-sw-poc/sw.js"`
+	header @worker Service-Worker-Allowed "/game" {
+		match status 200
+	}
+	reverse_proxy host.docker.internal:30000
+}

@@ -1,0 +1,11 @@
+{
+  "id": "flc-sw-poc",
+  "title": "FLC Service Worker PoC",
+  "description": "Manual service worker registration fixture for an isolated Foundry v14 game.",
+  "version": "0.1.0",
+  "compatibility": {
+    "minimum": "14",
+    "verified": "14",
+    "maximum": "14"
+  }
+}
