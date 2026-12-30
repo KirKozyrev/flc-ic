@@ -1,0 +1,100 @@
+<!doctype html>
+<body>
+	<script>
+		// Both origins belong to the temporary local fixture.
+		const foreign = "__FOREIGN__";
+		const text = async (url) => (await fetch(url, { cache: "no-store" })).text();
+		const script =
+			"onmessage=async({data})=>postMessage(await (await fetch(data,{cache:'no-store'})).text())";
+		function worker(blob) {
+			const url = blob
+				? URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+				: "/worker.js";
+			const w = new Worker(url);
+			return {
+				fetch: (path) =>
+					new Promise((ok, fail) => {
+						w.onmessage = (e) => ok(e.data);
+						w.onerror = fail;
+						w.postMessage(new URL(path, location.href).href);
+					}),
+				close: () => {
+					w.terminate();
+					if (blob) URL.revokeObjectURL(url);
+				}
+			};
+		}
+		function frame(path, opaque) {
+			return new Promise((ok) => {
+				const f = document.createElement("iframe");
+				if (opaque) f.sandbox = "allow-scripts";
+				const receive = (e) => {
+					if (e.source !== f.contentWindow) return;
+					window.removeEventListener("message", receive);
+					f.remove();
+					ok(e.data);
+				};
+				window.addEventListener("message", receive);
+				f.src = foreign + (path === "policy" ? "/policy" : "/frame?" + path);
+				document.body.append(f);
+			});
+		}
+		async function seen(path) {
+			for (let i = 0; i < 100; i++) {
+				if ((await text("/seen/" + path)) === "yes") return;
+				await new Promise((ok) => setTimeout(ok, 20));
+			}
+			throw Error("missing request");
+		}
+		(async () => {
+			function check(v, expected = "net") {
+				if (v !== expected) throw Error("unexpected result");
+			}
+			check(await text("/probe/document"));
+			const file = worker(false),
+				blob = worker(true);
+			check(await file.fetch("/probe/file"));
+			check(await blob.fetch("/probe/blob"));
+			for (const v of await Promise.all([file.fetch("/probe/pair"), blob.fetch("/probe/pair")]))
+				check(v);
+			for (const v of await Promise.all([text("/probe/mixed"), blob.fetch("/probe/mixed")]))
+				check(v);
+			const [trusted, other] = await Promise.all([
+				blob.fetch("/probe/foreign"),
+				frame("foreign", false)
+			]);
+			check(trusted);
+			check(other, "opaque");
+			check(await frame("sandbox", true), "opaque");
+			check(await blob.fetch("/probe/redirect"));
+			check(await blob.fetch("/probe/fulfill"), "cdp");
+			for (const opaque of [false, true]) {
+				check(await frame("policy", opaque), "opaque,blocked,public,blocked");
+			}
+			const shared = new SharedWorker("/shared.js");
+			check(
+				await new Promise((ok) => {
+					shared.port.onmessage = (e) => ok(e.data);
+					shared.port.postMessage("go");
+				})
+			);
+			shared.port.close();
+			await navigator.serviceWorker.register("/sw.js");
+			const sw = await navigator.serviceWorker.ready;
+			const ch = new MessageChannel();
+			check(
+				await new Promise((ok) => {
+					ch.port1.onmessage = (e) => ok(e.data);
+					sw.active.postMessage("go", [ch.port2]);
+				})
+			);
+			await sw.unregister();
+			void file.fetch("/probe/kill");
+			await seen("kill");
+			file.close();
+			void blob.fetch("/probe/navigation");
+			await seen("navigation");
+			location.replace("/next");
+		})().catch(() => fetch("/failed"));
+	</script>
+</body>

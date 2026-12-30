@@ -1530,6 +1530,10 @@ dependencies = [
  "tauri-runtime-cef",
  "tauri-runtime-wry",
  "tauri-utils",
+ "tempfile",
+ "tokio",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]
