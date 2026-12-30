@@ -1,15 +1,19 @@
 // Isolated Gate 2 fixture. Keep the origin, URL and public representation fixed.
+const revalidation = self.location.search === "?p04";
+if (revalidation) importScripts("./revalidate.js");
 const origin = "http://localhost:30001";
 const map = origin + "/maps/server-test.png";
 const cacheName = "flc-sw-poc-v1";
 const counts = {received: 0, eligible: 0, hit: 0, missing: 0, metadata: 0, storageError: 0};
 self.addEventListener("message", event => {
+  if (revalidation) return;
   if (event.data === "flc-gate2-counts" && event.origin === origin) {
     event.ports[0]?.postMessage(counts);
   }
 });
 
 self.addEventListener("fetch", event => {
+  if (revalidation) return;
   const request = event.request;
   if (request.url === map) counts.received++;
   if (self.location.origin !== origin || request.url !== map || request.method !== "GET" ||
